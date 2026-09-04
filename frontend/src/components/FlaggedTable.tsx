@@ -3,15 +3,8 @@ import {
   TableContainer, TableHead, TableRow, Chip, Box
 } from "@mui/material"
 import type { Flag, Transaction } from "../api/analysis"
-
-const severityChipColor = (severity: string): "error" | "warning" | "info" | "success" => {
-  switch (severity) {
-    case "Critical": return "error"
-    case "High": return "warning"
-    case "Medium": return "info"
-    default: return "success"
-  }
-}
+import { riskChipColor } from "../utils/risk"
+import { formatZar } from "../utils/format"
 
 interface Props {
   flags: Flag[]
@@ -19,8 +12,7 @@ interface Props {
 }
 
 export default function FlaggedTable({ flags, transactions }: Props) {
-  const getTransaction = (id: string | number) =>
-    transactions.find((t) => String(t.id) === String(id))
+  const byId = new Map(transactions.map((t) => [String(t.id), t]))
 
   return (
     <Paper sx={{ p: 2 }}>
@@ -40,17 +32,17 @@ export default function FlaggedTable({ flags, transactions }: Props) {
           </TableHead>
           <TableBody>
             {flags.map((flag, i) => {
-              const txn = getTransaction(flag.transaction_id)
+              const txn = byId.get(String(flag.transaction_id))
               return (
-                <TableRow key={i} hover>
+                <TableRow key={`${flag.transaction_id}-${i}`} hover>
                   <TableCell sx={{ fontWeight: 600 }}>#{flag.transaction_id}</TableCell>
                   <TableCell>{txn?.merchant ?? "—"}</TableCell>
-                  <TableCell>{txn ? `R${txn.amount.toLocaleString()}` : "—"}</TableCell>
+                  <TableCell>{txn ? formatZar(txn.amount) : "—"}</TableCell>
                   <TableCell sx={{ color: "text.secondary" }}>{flag.reason}</TableCell>
                   <TableCell align="right">
                     <Chip
                       label={flag.severity}
-                      color={severityChipColor(flag.severity)}
+                      color={riskChipColor(flag.severity)}
                       size="small"
                       sx={{ fontWeight: 600 }}
                     />

@@ -64,8 +64,18 @@ export const getAccounts = async (): Promise<string[]> => {
   return data
 }
 
-export const getAnalyses = async (account?: string): Promise<Analysis[]> => {
-  const { data } = await api.get("/api/analyses", { params: account ? { account } : {} })
+export const getAnalyses = async (
+  account?: string,
+  limit?: number,
+  offset?: number
+): Promise<Analysis[]> => {
+  const { data } = await api.get("/api/analyses", {
+    params: {
+      ...(account ? { account } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(offset !== undefined ? { offset } : {}),
+    },
+  })
   return data
 }
 

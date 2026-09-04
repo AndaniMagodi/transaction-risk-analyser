@@ -1,8 +1,10 @@
 import { useState } from "react"
-import { useMutation, useQuery, QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import {
+  useMutation, useQuery, useQueryClient, QueryClient, QueryClientProvider
+} from "@tanstack/react-query"
 import {
   Box, Container, Typography, Paper, ToggleButtonGroup, ToggleButton,
-  TextField, Button, CircularProgress, Stack, Fade, Grid,
+  TextField, Button, CircularProgress, Stack, Fade, Grid, Alert,
   Autocomplete
 } from "@mui/material"
 import {
@@ -10,6 +12,8 @@ import {
   type AnalysisResult, type Transaction
 } from "./api/analysis"
 import { riskColor } from "./utils/risk"
+import { formatTimestamp } from "./utils/format"
+import { apiErrorMessage } from "./utils/errors"
 import KpiCards from "./components/KpiCards"
 import FlaggedTable from "./components/FlaggedTable"
 import AnalysisHistory from "./components/AnalysisHistory"
@@ -17,6 +21,8 @@ import CsvUpload from "./components/CsvUpload"
 import AskAnalysis from "./components/AskAnalysis"
 
 const queryClient = new QueryClient()
+
+const MAX_TRANSACTIONS = 2000
 
 const SAMPLE_TRANSACTIONS: Transaction[] = [
   { id: 1, amount: 500, merchant: "Shoprite", date: "2026-06-15" },
@@ -26,7 +32,47 @@ const SAMPLE_TRANSACTIONS: Transaction[] = [
   { id: 5, amount: 99999, merchant: "Cash", date: "2026-06-15" },
 ]
 
+const parseTransactionsJson = (raw: string): { transactions?: Transaction[]; error?: string } => {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return { error: "Invalid JSON — please check your input" }
+  }
+
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    return { error: "JSON must be a non-empty array of transactions" }
+  }
+
+  if (parsed.length > MAX_TRANSACTIONS) {
+    return { error: `Too many transactions — the limit is ${MAX_TRANSACTIONS} per analysis` }
+  }
+
+  const invalid: number[] = []
+  const transactions = parsed.map((row, index) => {
+    const record = row as Record<string, unknown>
+    const amount = Number(record?.amount)
+    const merchant = String(record?.merchant ?? "").trim()
+    const date = String(record?.date ?? "").trim()
+
+    if (!Number.isFinite(amount) || !merchant || !date) invalid.push(index + 1)
+
+    return { id: (record?.id as string | number) ?? index + 1, amount, merchant, date }
+  })
+
+  if (invalid.length > 0) {
+    return {
+      error:
+        `Entry ${invalid.slice(0, 5).join(", ")} must have a numeric amount ` +
+        "plus a merchant and date",
+    }
+  }
+
+  return { transactions }
+}
+
 function Dashboard() {
+  const client = useQueryClient()
   const [mode, setMode] = useState<"csv" | "json">("csv")
   const [input, setInput] = useState(JSON.stringify(SAMPLE_TRANSACTIONS, null, 2))
   const [csvTransactions, setCsvTransactions] = useState<Transaction[] | null>(null)
@@ -48,10 +94,12 @@ function Dashboard() {
     enabled: !result,
   })
 
+  const latestSavedId = savedAnalyses[0]?.id
+
   const { data: latestSaved } = useQuery({
-    queryKey: ["analysisDetail", savedAnalyses[0]?.id],
-    queryFn: () => getAnalysisDetail(savedAnalyses[0].id),
-    enabled: !result && savedAnalyses.length > 0,
+    queryKey: ["analysisDetail", latestSavedId],
+    queryFn: () => getAnalysisDetail(latestSavedId!),
+    enabled: !result && Boolean(latestSavedId),
   })
 
   const displayResult = result ?? (latestSaved ? {
@@ -67,17 +115,23 @@ function Dashboard() {
     ? submittedTransactions
     : (latestSaved?.transactions ?? [])
 
-  const { mutate, isPending } = useMutation({
+  const { mutate, isPending, error, reset } = useMutation({
     mutationFn: ({ account, transactions }: { account: string; transactions: Transaction[] }) =>
       analyseTransactions(account, transactions),
     onSuccess: (data) => {
       setResult(data)
       setLatestAnalysisId(data.id)
-      queryClient.invalidateQueries({ queryKey: ["dashboardSummary"] })
-      queryClient.invalidateQueries({ queryKey: ["analyses"] })
-      queryClient.invalidateQueries({ queryKey: ["accounts"] })
+      client.invalidateQueries({ queryKey: ["dashboardSummary"] })
+      client.invalidateQueries({ queryKey: ["analyses"] })
+      client.invalidateQueries({ queryKey: ["accounts"] })
     },
   })
+
+  const startAnalysis = (transactions: Transaction[]) => {
+    reset()
+    setSubmittedTransactions(transactions)
+    mutate({ account: accountName.trim(), transactions })
+  }
 
   const handleAnalyse = () => {
     setParseError("")
@@ -89,25 +143,19 @@ function Dashboard() {
 
     if (mode === "csv") {
       if (!csvTransactions || csvTransactions.length === 0) {
-        setParseError("Upload a CSV file first")
+        setParseError("Upload a valid CSV file first")
         return
       }
-      setSubmittedTransactions(csvTransactions)
-      mutate({ account: accountName.trim(), transactions: csvTransactions })
+      startAnalysis(csvTransactions)
       return
     }
 
-    try {
-      const parsed = JSON.parse(input)
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        setParseError("JSON must be a non-empty array of transactions")
-        return
-      }
-      setSubmittedTransactions(parsed)
-      mutate({ account: accountName.trim(), transactions: parsed })
-    } catch {
-      setParseError("Invalid JSON — please check your input")
+    const { transactions, error: jsonError } = parseTransactionsJson(input)
+    if (!transactions) {
+      setParseError(jsonError ?? "Invalid JSON — please check your input")
+      return
     }
+    startAnalysis(transactions)
   }
 
   return (
@@ -216,6 +264,12 @@ function Dashboard() {
                     </Typography>
                   )}
 
+                  {error && (
+                    <Alert severity="error" sx={{ mt: 2 }}>
+                      {apiErrorMessage(error)}
+                    </Alert>
+                  )}
+
                   <Button
                     fullWidth
                     variant="contained"
@@ -260,7 +314,7 @@ function Dashboard() {
                       <Typography variant="h6" sx={{ mb: 1.5 }}>Risk Assessment</Typography>
                       {!result && latestSaved && (
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
-                          Showing latest saved analysis · {new Date(latestSaved.created_at).toLocaleString()}
+                          Showing latest saved analysis · {formatTimestamp(latestSaved.created_at)}
                         </Typography>
                       )}
                       <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -290,8 +344,8 @@ function Dashboard() {
                         ))}
                       </Stack>
                     </Paper>
-                    {displayResult.id && <AskAnalysis analysisId={displayResult.id} />}
 
+                    {displayResult.id && <AskAnalysis analysisId={displayResult.id} />}
                   </Stack>
                 </Fade>
               )}

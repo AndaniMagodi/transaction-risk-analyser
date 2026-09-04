@@ -4,8 +4,37 @@ import { Box, Typography } from "@mui/material"
 import UploadFileIcon from "@mui/icons-material/UploadFile"
 import type { Transaction } from "../api/analysis"
 
+const REQUIRED_COLUMNS = ["amount", "merchant", "date"]
+const MAX_TRANSACTIONS = 2000
+const MAX_FILE_BYTES = 5 * 1024 * 1024
+const MAX_REPORTED_ROWS = 5
+
 interface Props {
-  onParsed: (transactions: Transaction[]) => void
+  onParsed: (transactions: Transaction[] | null) => void
+}
+
+interface ParsedRow {
+  [key: string]: unknown
+}
+
+const missingColumns = (fields: string[]) => {
+  const present = new Set(fields.map((f) => f.trim().toLowerCase()))
+  return REQUIRED_COLUMNS.filter((column) => !present.has(column))
+}
+
+const toTransaction = (row: ParsedRow, index: number): Transaction | null => {
+  const amount = Number(row.amount)
+  const merchant = String(row.merchant ?? "").trim()
+  const date = String(row.date ?? "").trim()
+
+  if (!Number.isFinite(amount) || !merchant || !date) return null
+
+  return {
+    id: (row.id as string | number) ?? index + 1,
+    amount,
+    merchant,
+    date,
+  }
 }
 
 export default function CsvUpload({ onParsed }: Props) {
@@ -13,33 +42,69 @@ export default function CsvUpload({ onParsed }: Props) {
   const [fileName, setFileName] = useState("")
   const [error, setError] = useState("")
 
+  const fail = (message: string) => {
+    setError(message)
+    onParsed(null)
+  }
+
   const handleFile = (file: File) => {
     setError("")
     setFileName(file.name)
 
-    Papa.parse(file, {
+    if (file.size > MAX_FILE_BYTES) {
+      fail(`File is too large — the limit is ${MAX_FILE_BYTES / 1024 / 1024}MB`)
+      return
+    }
+
+    Papa.parse<ParsedRow>(file, {
       header: true,
       dynamicTyping: true,
       skipEmptyLines: true,
+      transformHeader: (header) => header.trim().toLowerCase(),
       complete: (results) => {
-        try {
-          const rows = results.data as any[]
-          const transactions: Transaction[] = rows.map((row, i) => ({
-            id: row.id ?? i + 1,
-            amount: Number(row.amount),
-            merchant: String(row.merchant ?? "Unknown"),
-            date: String(row.date ?? ""),
-          }))
-          if (transactions.length === 0) {
-            setError("No rows found in CSV")
-            return
-          }
-          onParsed(transactions)
-        } catch {
-          setError("Could not parse CSV — check column names (id, amount, merchant, date)")
+        const missing = missingColumns(results.meta.fields ?? [])
+        if (missing.length > 0) {
+          fail(`CSV is missing required column(s): ${missing.join(", ")}`)
+          return
         }
+
+        if (results.data.length === 0) {
+          fail("No rows found in CSV")
+          return
+        }
+
+        if (results.data.length > MAX_TRANSACTIONS) {
+          fail(
+            `CSV has ${results.data.length} rows — the limit is ${MAX_TRANSACTIONS} per analysis`
+          )
+          return
+        }
+
+        const transactions: Transaction[] = []
+        const invalidRows: number[] = []
+
+        results.data.forEach((row, index) => {
+          const transaction = toTransaction(row, index)
+          if (transaction) {
+            transactions.push(transaction)
+          } else {
+            invalidRows.push(index + 2)
+          }
+        })
+
+        if (invalidRows.length > 0) {
+          const shown = invalidRows.slice(0, MAX_REPORTED_ROWS).join(", ")
+          const remainder = invalidRows.length - MAX_REPORTED_ROWS
+          fail(
+            `${invalidRows.length} row(s) have a missing or non-numeric amount, ` +
+              `merchant or date — line(s) ${shown}${remainder > 0 ? ` and ${remainder} more` : ""}`
+          )
+          return
+        }
+
+        onParsed(transactions)
       },
-      error: () => setError("Failed to read file"),
+      error: () => fail("Failed to read file"),
     })
   }
 
@@ -56,7 +121,7 @@ export default function CsvUpload({ onParsed }: Props) {
       onClick={() => fileInputRef.current?.click()}
       sx={{
         border: "2px dashed",
-        borderColor: "divider",
+        borderColor: error ? "error.main" : "divider",
         borderRadius: 2,
         p: 4,
         textAlign: "center",
@@ -73,6 +138,7 @@ export default function CsvUpload({ onParsed }: Props) {
         onChange={(e) => {
           const file = e.target.files?.[0]
           if (file) handleFile(file)
+          e.target.value = ""
         }}
       />
       <UploadFileIcon sx={{ fontSize: 32, color: "text.disabled", mb: 1 }} />

@@ -1,6 +1,7 @@
-fastapi
-uvicorn
-groq
-python-dotenv
-sqlalchemy
-psycopg2-binary
+fastapi==0.141.1
+uvicorn==0.52.4
+groq==1.7.0
+python-dotenv==1.2.3
+sqlalchemy==2.0.52
+psycopg2-binary==2.9.12
+pydantic==2.13.5

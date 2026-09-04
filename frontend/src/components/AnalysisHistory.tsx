@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
-  Paper, Typography, Box, Chip, Stack, Divider, Collapse, CircularProgress
+  Paper, Typography, Box, Chip, Stack, Divider, Collapse, CircularProgress, Alert
 } from "@mui/material"
-import { getAnalyses, getAnalysisDetail, type AnalysisDetail } from "../api/analysis"
+import { getAnalyses, getAnalysisDetail } from "../api/analysis"
 import { riskChipColor } from "../utils/risk"
+import { formatTimestamp } from "../utils/format"
+import { apiErrorMessage } from "../utils/errors"
 import FlaggedTable from "./FlaggedTable"
 
 interface Props {
@@ -12,41 +14,63 @@ interface Props {
   expandAnalysisId?: string | null
 }
 
+function AnalysisDetailPanel({ analysisId }: { analysisId: string }) {
+  const { data, isPending, error } = useQuery({
+    queryKey: ["analysisDetail", analysisId],
+    queryFn: () => getAnalysisDetail(analysisId),
+    staleTime: Infinity,
+  })
+
+  if (isPending) {
+    return (
+      <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
+        <CircularProgress size={20} />
+      </Box>
+    )
+  }
+
+  if (error) {
+    return <Alert severity="error">{apiErrorMessage(error)}</Alert>
+  }
+
+  return (
+    <Stack spacing={1.5}>
+      <FlaggedTable flags={data.flags} transactions={data.transactions} />
+      {data.recommendations.length > 0 && (
+        <Box>
+          <Typography variant="caption" sx={{ fontWeight: 600, display: "block", mb: 0.5 }}>
+            Recommendations
+          </Typography>
+          <Stack spacing={0.5}>
+            {data.recommendations.map((rec, idx) => (
+              <Typography key={idx} variant="caption" color="text.secondary">
+                → {rec}
+              </Typography>
+            ))}
+          </Stack>
+        </Box>
+      )}
+    </Stack>
+  )
+}
+
 export default function AnalysisHistory({ account, expandAnalysisId }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [detailCache, setDetailCache] = useState<Record<string, AnalysisDetail>>({})
-  const [loadingId, setLoadingId] = useState<string | null>(null)
+  const [autoExpandedId, setAutoExpandedId] = useState<string | null>(null)
 
-  const { data: analyses = [] } = useQuery({
+  const { data: analyses = [], error } = useQuery({
     queryKey: ["analyses", account],
     queryFn: () => getAnalyses(account),
     refetchInterval: 5000,
   })
 
-  const loadDetail = async (id: string) => {
-    if (detailCache[id]) return
-    setLoadingId(id)
-    try {
-      const detail = await getAnalysisDetail(id)
-      setDetailCache((prev) => ({ ...prev, [id]: detail }))
-    } finally {
-      setLoadingId(null)
-    }
+  if (expandAnalysisId && expandAnalysisId !== autoExpandedId) {
+    setAutoExpandedId(expandAnalysisId)
+    setExpandedId(expandAnalysisId)
   }
 
-  useEffect(() => {
-    if (!expandAnalysisId) return
-    setExpandedId(expandAnalysisId)
-    loadDetail(expandAnalysisId)
-  }, [expandAnalysisId])
-
-  const handleToggle = async (id: string) => {
-    if (expandedId === id) {
-      setExpandedId(null)
-      return
-    }
-    setExpandedId(id)
-    await loadDetail(id)
+  const handleToggle = (id: string) => {
+    setExpandedId((current) => (current === id ? null : id))
   }
 
   return (
@@ -55,7 +79,9 @@ export default function AnalysisHistory({ account, expandAnalysisId }: Props) {
         Analysis History
       </Typography>
 
-      {analyses.length === 0 ? (
+      {error ? (
+        <Alert severity="error">{apiErrorMessage(error)}</Alert>
+      ) : analyses.length === 0 ? (
         <Typography variant="body2" color="text.secondary">
           No analyses yet.
         </Typography>
@@ -80,7 +106,7 @@ export default function AnalysisHistory({ account, expandAnalysisId }: Props) {
               >
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    {new Date(a.created_at).toLocaleString()}
+                    {formatTimestamp(a.created_at)}
                   </Typography>
                   <Typography variant="caption" color="primary" sx={{ display: "block" }}>
                     {a.account_name}
@@ -100,34 +126,9 @@ export default function AnalysisHistory({ account, expandAnalysisId }: Props) {
                 />
               </Box>
 
-              <Collapse in={expandedId === a.id}>
+              <Collapse in={expandedId === a.id} unmountOnExit>
                 <Box sx={{ mt: 1.5 }}>
-                  {loadingId === a.id ? (
-                    <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
-                      <CircularProgress size={20} />
-                    </Box>
-                  ) : detailCache[a.id] ? (
-                    <Stack spacing={1.5}>
-                      <FlaggedTable
-                        flags={detailCache[a.id].flags}
-                        transactions={detailCache[a.id].transactions}
-                      />
-                      {detailCache[a.id].recommendations.length > 0 && (
-                        <Box>
-                          <Typography variant="caption" sx={{ fontWeight: 600, display: "block", mb: 0.5 }}>
-                            Recommendations
-                          </Typography>
-                          <Stack spacing={0.5}>
-                            {detailCache[a.id].recommendations.map((rec, idx) => (
-                              <Typography key={idx} variant="caption" color="text.secondary">
-                                → {rec}
-                              </Typography>
-                            ))}
-                          </Stack>
-                        </Box>
-                      )}
-                    </Stack>
-                  ) : null}
+                  <AnalysisDetailPanel analysisId={a.id} />
                 </Box>
               </Collapse>
 

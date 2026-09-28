@@ -1,89 +1,55 @@
 # Transaction Risk Analyser
 
-An AI-powered tool that analyses financial transactions and flags potential risk indicators — unusually large amounts, duplicate entries, round-number patterns, and suspicious merchants — by pairing deterministic statistics with an LLM (via Groq).
+An AI-assisted tool that flags risky financial transactions, built so the AI is never trusted blindly. Exact statistics are computed in Python, an LLM (Groq) interprets them into a structured risk assessment, and every flag the model returns is reconciled against the submitted batch. A transaction ID the model invented is dropped, not stored.
 
-Built to demonstrate practical use of AI APIs in a real, working application — from prompt design through to a persisted, queryable dashboard.
+Upload a CSV, get back a risk score, severity-ranked flags with reasons, and recommendations. Every analysis is persisted to PostgreSQL and rolls up into a live dashboard with per-account filtering and follow-up questions.
 
----
+**Stack:** FastAPI, SQLAlchemy, PostgreSQL, Pydantic, Groq API, React, TypeScript, MUI, TanStack Query, pytest.
 
-## What it does
+## How it works
 
-- Upload a CSV of transactions (or paste raw JSON)
-- Exact statistics are computed in Python first — duplicates, round numbers, standard-deviation outliers, totals
-- An LLM interprets those verified numbers and returns a structured risk assessment
-- Flags are reconciled against the submitted transactions, so hallucinated IDs are discarded
-- Every analysis is persisted to PostgreSQL with a stable ID
-- A live dashboard tracks running stats across all analyses — total transactions processed, flagged counts, average risk score
-- Analyses can be scoped by account/client name
-- Flagged transactions are cross-referenced back to the original data and shown in a sortable table with merchant, amount, reason, and severity
+1. Upload a CSV of transactions or paste raw JSON (up to 2,000 per request, validated by Pydantic).
+2. `SignalDetector` computes exact statistics in Python: totals, duplicates, round-number amounts, 3-sigma outliers, repeated merchants, busiest dates.
+3. The LLM receives the transactions plus those verified signals and must answer in a fixed JSON schema: risk score, risk level, summary, up to 10 severity-ordered flags, recommendations.
+4. The response is extracted from untidy model output by bracket matching, validated against the schema, and retried with a corrective prompt if malformed (up to 2 retries).
+5. `_reconcile_flags` drops any flag that references an ID not in the submitted batch, deduplicates by severity, and caps the list.
+6. The result is persisted with a stable ID and shown on a dashboard whose aggregate stats are computed in SQL.
 
----
+## Design decisions
 
-## Architecture
+- **Deterministic maths, probabilistic judgement.** The model is handed verified numbers and instructed never to contradict them, instead of being asked to do arithmetic it is unreliable at.
+- **Never trust the model's references.** Reconciliation guarantees a hallucinated transaction ID cannot reach the dashboard.
+- **Token-aware batching.** Oversized inputs are chunked by estimated token count (6,000 per batch), analysed concurrently (up to 4 workers), and merged into one result.
+- **Model as configuration.** Hosted models get retired. `GROQ_MODEL` makes that a redeploy, not a code change.
+- **One AI integration point.** `RiskAnalysisService` owns all Groq interaction, so swapping providers touches one file. `SignalDetector` and `BatchProcessor` have no LLM dependency and stay independently testable.
+- **Unified deployment.** One FastAPI process serves both the API and the built React frontend: one process, one URL.
+- **Native ZAR amounts.** Built for the South African market directly, no currency conversion.
 
-**Single FastAPI service** serves both the API and the built React frontend (via `StaticFiles` + a catch-all route for client-side routing). One process, one deployment, one URL.
-
-**Why a single AI integration point:** the value here isn't the number of API calls, it's the design around the call — structured prompting for reliable JSON output, schema validation of LLM responses, persistence of every result, and a dashboard that aggregates history meaningfully.
-
----
-
-## OOP Design
-
-`RiskAnalysisService` (in `analysis_service.py`) encapsulates all interaction with the Groq client — the API key, model selection, and prompt construction are private to the class. Routes call `risk_service.analyse_transactions_batched()` without knowing anything about the underlying LLM provider, so swapping providers later only touches one file.
-
-Two collaborators sit behind it, both free of any Groq dependency so they stay independently testable:
-
-- `SignalDetector` (`signal_detector.py`) computes exact statistics over a batch. The model is handed verified numbers rather than being asked to do arithmetic it is unreliable at.
-- `BatchProcessor` (`batch_processor.py`) chunks oversized inputs, analyses the chunks concurrently, and merges the per-batch results. It receives the LLM-calling function as an argument.
-
----
-
-## Tech Stack
+## Tech stack
 
 | Layer | Technology |
 |---|---|
 | Backend | Python, FastAPI, SQLAlchemy, PostgreSQL, Pydantic |
 | AI | Groq API (model set by `GROQ_MODEL`, default `openai/gpt-oss-20b`) |
-| Tests | pytest |
 | Frontend | React, TypeScript, MUI, TanStack Query |
-| CSV Parsing | PapaParse |
+| CSV parsing | PapaParse |
+| Tests | pytest |
 
----
-
-## API Endpoints
+## API endpoints
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/analyze` | Analyse a batch of transactions, persist the result, return result with `id` |
+| POST | `/api/analyze` | Analyse a batch of transactions, persist the result, return it with `id` |
 | POST | `/api/analyses/{id}/ask` | Ask a follow-up question about a saved analysis |
 | GET | `/api/accounts` | Distinct account/client names |
-| GET | `/api/dashboard` | Aggregate stats, computed in SQL (optional `?account=` filter) |
+| GET | `/api/dashboard` | Aggregate stats computed in SQL (optional `?account=` filter) |
 | GET | `/api/analyses` | Analysis history (optional `?account=`, `?limit=`, `?offset=`) |
 | GET | `/api/analyses/{id}` | Full analysis detail including flags and transactions |
 | GET | `/api/health` | Health check, including database connectivity and active model |
 
-A single request accepts at most 2000 transactions; `/api/analyses` returns 50 rows per page by default and 200 at most.
+## Running locally
 
----
-
-## Local Setup
-
-### Environment variables
-
-| Variable | Required | Default | Purpose |
-|---|---|---|---|
-| `GROQ_API_KEY` | yes | — | Groq API key; the app refuses to start without it |
-| `DATABASE_URL` | yes | — | PostgreSQL connection string; the app refuses to start without it |
-| `GROQ_MODEL` | no | `openai/gpt-oss-20b` | Override when a model is retired, without a code change |
-| `ALLOWED_ORIGINS` | no | localhost 5173/8000 | Comma-separated CORS origins for split deployments |
-
-### Prerequisites
-- Python 3.12+
-- Node.js 18+
-- PostgreSQL
-- A free Groq API key (console.groq.com)
-
-### Backend + Frontend (unified)
+Prerequisites: Python 3.12+, Node.js 18+, PostgreSQL, and a free Groq API key (console.groq.com).
 
 ```bash
 # 1. Build the frontend
@@ -99,7 +65,7 @@ python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Configure environment
+# 3. Configure environment (the app refuses to start without these)
 cat > .env << 'ENV'
 GROQ_API_KEY=your_key_here
 DATABASE_URL=postgresql://user@localhost:5432/risk_analyser
@@ -112,19 +78,11 @@ psql postgres -c "CREATE DATABASE risk_analyser;"
 uvicorn app.main:app --reload
 ```
 
-Visit `http://localhost:8000` — the dashboard and API are served from the same origin.
+Visit `http://localhost:8000`; the dashboard and API are served from the same origin. For frontend-only development, `npm run dev` in `frontend/` starts Vite with hot reload and proxies API calls to port 8000.
 
-### Frontend-only development (with hot reload)
+Optional environment variables: `GROQ_MODEL` (override the default model without a code change) and `ALLOWED_ORIGINS` (comma-separated CORS origins for split deployments).
 
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-In another terminal, run the backend on port 8000. The Vite dev server proxies API calls to `http://localhost:8000` automatically in development.
-
-### Tests
+## Tests
 
 ```bash
 cd backend
@@ -133,14 +91,9 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite covers the statistics, batching and merging, JSON extraction from
-untidy model output, flag reconciliation, and every API route. The LLM is
-stubbed and the routes run against SQLite, so no API key or PostgreSQL
-instance is needed.
+The suite covers the statistics, batching and merging, JSON extraction from untidy model output, flag reconciliation, and every API route. The LLM is stubbed and the routes run against SQLite, so no API key or PostgreSQL instance is needed.
 
----
-
-## CSV Format
+## CSV format
 
 ```csv
 id,amount,merchant,date
@@ -148,16 +101,4 @@ id,amount,merchant,date
 2,50000,Unknown,2026-06-15
 ```
 
-Each row must include `id`, `amount`, `merchant`, and `date`.
-
----
-
-## Design Decisions
-
-- **Single AI integration, designed properly** — structured output, Pydantic validation of LLM JSON, and persistence of every run.
-- **Deterministic maths, probabilistic judgement** — the statistics an LLM gets wrong are computed in Python; the model is left to interpret them. Flags are then reconciled against the submitted IDs, so a hallucinated reference is dropped rather than stored.
-- **Model as configuration** — hosted models get retired. `GROQ_MODEL` makes that a redeploy, not a patch.
-- **Native ZAR amounts** — no currency conversion; this targets the South African market directly.
-- **Groq over OpenAI/Anthropic** — chosen for free-tier accessibility while building; the `RiskAnalysisService` abstraction means switching providers is a single-file change.
-- **Unified deployment** — FastAPI serves the built frontend directly, avoiding the complexity of two separate deployed services for what is fundamentally one small application.
-- **Account scoping** — each analysis is tagged with an account/client name so dashboard stats and history can be filtered per client.
+Each row must include `id`, `amount`, `merchant`, and `date`. Sample files (`sample_transactions.csv`, `realistic_transactions.csv`) and the generator (`generate_data.py`) are in the repo.

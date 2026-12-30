@@ -2,6 +2,8 @@
 
 An AI-assisted tool that flags risky financial transactions, built so the AI is never trusted blindly. Exact statistics are computed in Python, an LLM (Groq) interprets them into a structured risk assessment, and every flag the model returns is reconciled against the submitted batch. A transaction ID the model invented is dropped, not stored.
 
+![Transaction Risk Analyser dashboard: risk score 100, Critical risk level, ten flagged transactions with reasons and severity, and recommendations](docs/screenshots/risk-analyser-dashboard.png)
+
 Upload a CSV, get back a risk score, severity-ranked flags with reasons, and recommendations. Every analysis is persisted to PostgreSQL and rolls up into a live dashboard with per-account filtering and follow-up questions.
 
 **Stack:** FastAPI, SQLAlchemy, PostgreSQL, Pydantic, Groq API, React, TypeScript, MUI, TanStack Query, pytest.
